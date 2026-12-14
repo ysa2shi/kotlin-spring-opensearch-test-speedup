@@ -1,0 +1,47 @@
+# アプリをローカルで動かすための DB と事前データ: docker compose up -d
+# (テストは Testcontainers が専用のコンテナを立てるので、これは不要)
+services:
+  mysql:
+    image: mysql:8.4
+    ports: ["127.0.0.1:3306:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: sample
+      MYSQL_USER: sample
+      MYSQL_PASSWORD: sample
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/1-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/2-seed.sql:ro
+    healthcheck:
+      # 初期化中の一時サーバーは TCP を受け付けないので、127.0.0.1 で確認する
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-usample", "-psample"]
+      interval: 3s
+      retries: 40
+
+  opensearch:
+    image: opensearchproject/opensearch:3.7.0
+    ports: ["127.0.0.1:9200:9200"]
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "localhost:9200/_cluster/health?wait_for_status=yellow"]
+      interval: 3s
+      retries: 40
+
+  # 事前データを投入して終了する
+  opensearch-seed:
+    image: opensearchproject/opensearch:3.7.0
+    depends_on:
+      opensearch: { condition: service_healthy }
+    volumes:
+      - ./opensearch:/seed:ro
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        curl -s -X DELETE 'opensearch:9200/products?ignore_unavailable=true'
+        curl -sf -X PUT opensearch:9200/products -H 'Content-Type: application/json' --data-binary @/seed/index.json
+        curl -sf -X POST 'opensearch:9200/products/_bulk?refresh=true' -H 'Content-Type: application/x-ndjson' --data-binary @/seed/products.ndjson
